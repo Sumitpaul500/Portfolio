@@ -292,11 +292,18 @@ def deterministic_grounding_engine(user_message: str, portfolio: Dict[str, Any] 
 
     for key, label in unlisted_tech_map.items():
         if re.search(rf"\b{re.escape(key)}\b", q, re.IGNORECASE):
+            if key in ['kubernetes', 'k8s']:
+                return (
+                    f"Kubernetes is not currently mentioned in {name}'s resume or portfolio, "
+                    f"so I cannot confirm their experience with it. However, the candidate has verified hands-on "
+                    f"experience with Docker and Docker Compose for multi-container microservices orchestration in "
+                    f"[FinPilot AI](https://github.com/Sumitpaul500/Smart-Expense-Tracker)."
+                )
             return (
-                f"**No**, {name} does not currently have **{label}** listed in his verified portfolio skills.\n\n"
-                f"His primary engineering focus is on **Full-Stack Software Engineering (React, SvelteKit, FastAPI, Node.js)**, "
-                f"**Microservices & Databases (Docker, MongoDB, Redis, Firebase)**, and **AI/LLM Integrations (Groq, Gemini)**.\n\n"
-                f"Would you like to explore his related backend or AI integration experience instead?"
+                f"**{label}** is not currently mentioned in {name}'s resume or portfolio, so I cannot confirm their experience with it.\n\n"
+                f"His primary verified engineering stack includes **Full-Stack Software Engineering (React, SvelteKit, FastAPI, Node.js)**, "
+                f"**Microservices & Databases (Docker, Docker Compose, MongoDB, Redis, Firebase)**, and **AI/LLM Integrations (Groq, Gemini)**.\n\n"
+                f"Would you like to explore his verified backend or containerization experience instead?"
             )
 
     # 3b. Follow-up to "Would you like to know how he applied any of these technologies in his projects?"
@@ -478,8 +485,33 @@ def deterministic_grounding_engine(user_message: str, portfolio: Dict[str, Any] 
             f"You can verify his Oracle badges on his [LinkedIn Profile]({p['personal']['linkedin']})."
         )
 
-    # 8. Why Hire
-    if any(k in q for k in ['why should we hire', 'why hire', 'strength', 'fit', 'hire him']):
+    # 8a. Candidate Strengths (Strictly Grounded with Controlled Flexibility)
+    if any(k in q for k in ['strength', 'strengths', 'strongest']):
+        return (
+            f"Based on {name}'s documented resume and portfolio, his strengths are demonstrated across verified technical accomplishments and supported professional qualities:\n\n"
+            f"### 1. Verified Technical & Engineering Strengths\n"
+            f"- **Full-Stack & Microservices Architecture:** Hands-on experience engineering and containerizing multi-tier distributed systems using FastAPI, Node.js, Express, React, SvelteKit, Docker Compose, Redis, and MongoDB (demonstrated in *[FinPilot AI](https://github.com/Sumitpaul500/Smart-Expense-Tracker)* and *[Community Hero](https://community-hero-47e90.web.app/)*).\n"
+            f"- **Practical AI/LLM Integration:** Certified Oracle Cloud Infrastructure (OCI) Generative AI Professional (2025); directly implemented production OCR and LLM pipelines with Groq (Llama 3.3-70B) and Gemini AI.\n"
+            f"- **Strong Computer Science Foundation:** Consistently high academic performance with a **{p['education']['cgpa']} / 10.0 CGPA** in Computer Science & Engineering at {p['education']['institution']} ({p['education']['affiliation']}), with verified coursework in DSA, OOP, DBMS, and System Design.\n"
+            f"- **Proven Competitive Engineering:** National Finalist at **Flipkart GRiD 8.0** (Top 48 nationally, Top 16 in Software Development out of 165,000+ participants) and Grand Finale Top 15 team at **Smart India Hackathon 2025** (AyurSutra platform).\n\n"
+            f"### 2. Supported Professional Inferences (Based on Documented Evidence)\n"
+            f"- **High Adaptability & Fast Learning:** Inferred from successfully mastering and shipping multiple distinct tech stacks (Python microservices, React/TypeScript frontends, and Java steganography) under tight hackathon delivery windows.\n"
+            f"- **Analytical Problem-Solving:** Supported by continuous algorithmic practice on LeetCode and competitive software design competitions.\n"
+            f"- **End-to-End Ownership:** Demonstrated by architecting, containerizing, and deploying complete working software from database schema design to production frontend.\n\n"
+            f"*(Note: Technical proficiencies, metrics, and achievements are verified facts from his portfolio; soft skill evaluations are reasonable inferences drawn strictly from his documented project and competition track record.)*"
+        )
+
+    # 8b. Candidate Weaknesses / Areas to Confirm
+    if any(k in q for k in ['weakness', 'weaknesses', 'areas of improvement', 'improvement area', 'where does he lag']):
+        return (
+            f"{name}'s resume and portfolio highlight verified engineering projects, academic distinction (CGPA: **{p['education']['cgpa']}**), and competitive hackathon achievements, so there are no documented personal or behavioral weaknesses in the portfolio data.\n\n"
+            f"From an objective technical perspective:\n"
+            f"- **Enterprise Tooling to Confirm:** Specialized enterprise container orchestration platforms like **Kubernetes** or specific proprietary enterprise cloud suites (such as AWS/Azure) are not currently listed in his portfolio.\n"
+            f"- **Evaluation:** Given his verified mastery of Docker Compose and rapid self-directed learning across hackathons, recruiters and engineering leads are encouraged to confirm his practical familiarity with specific internal infrastructure tooling during technical interview rounds."
+        )
+
+    # 8c. Why Hire
+    if any(k in q for k in ['why should we hire', 'why hire', 'fit', 'hire him']):
         return (
             f"**Why {name} is a compelling hire for your engineering team:**\n\n"
             f"1. **Proven High-Scale Problem Solver:** Flipkart GRiD 8.0 National Finalist (Top 16 in Software Dev out of 1.7 lakh participants) and SIH 2025 Grand Finale Top 15.\n"
