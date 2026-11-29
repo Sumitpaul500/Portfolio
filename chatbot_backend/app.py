@@ -6,6 +6,7 @@ Hardened with Pydantic validation, safe CORS, rate limiting, and ReAct agent arc
 import os
 import sys
 import time
+import json
 import base64
 from pathlib import Path
 from typing import Dict, Any
@@ -25,7 +26,7 @@ starlette.routing.Router.__init__ = _compat_router_init
 
 from fastapi import FastAPI, Request, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from dotenv import load_dotenv
 
 # Ensure chatbot_backend directory is in sys.path
@@ -43,7 +44,7 @@ except ImportError:
     pass
 
 from models import ChatRequest, ChatResponse, HealthResponse
-from ai_service import process_chat_request
+from ai_service import process_chat_request, stream_chat_request
 from document_parser import parse_document
 from react_agent import ReActAgent
 
@@ -131,9 +132,9 @@ def health_check():
         "port": port
     }
 
-@app.post("/api/chat", response_model=ChatResponse)
-@app.post("/chat", response_model=ChatResponse)
-@app.post("/", response_model=ChatResponse)
+@app.post("/api/chat")
+@app.post("/chat")
+@app.post("/")
 def chat_endpoint(payload: ChatRequest, request: Request):
     client_ip = request.headers.get("X-Forwarded-For", request.client.host if request.client else "127.0.0.1").split(",")[0].strip()
 
@@ -170,7 +171,36 @@ def chat_endpoint(payload: ChatRequest, request: Request):
     # Convert history into plain dict list
     history_dicts = [{"role": m.role, "content": m.content} for m in payload.history]
 
-    # Process through ReAct AI Service
+    # Handle streaming request
+    if payload.stream:
+        def event_stream():
+            try:
+                for item in stream_chat_request(
+                    message=message,
+                    history=history_dicts,
+                    custom_skills=payload.customSkills,
+                    deleted_skills=payload.deletedSkills,
+                    job_description_text=job_description_text,
+                    client_ip=client_ip
+                ):
+                    yield f"data: {json.dumps(item)}\n\n"
+            except Exception as stream_err:
+                print(f"[Streaming Error] {stream_err}", file=sys.stderr)
+                yield f"data: {json.dumps({'error': 'Streaming interrupted. Please retry.'})}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+                "Access-Control-Allow-Origin": "*"
+            }
+        )
+
+    # Process standard non-streaming through ReAct AI Service
     result = process_chat_request(
         message=message,
         history=history_dicts,
@@ -186,7 +216,7 @@ def chat_endpoint(payload: ChatRequest, request: Request):
             detail=result.get("error", "Request could not be processed.")
         )
 
-    return result
+    return JSONResponse(content=result)
 
 PORT = int(os.environ.get("CHATBOT_PORT", 5001))
 

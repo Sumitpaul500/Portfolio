@@ -37,6 +37,7 @@ class ChatRequest(BaseModel):
     deletedSkills: List[str] = Field(default_factory=list)
     jobDescriptionText: Optional[str] = Field(default="", max_length=50000)
     file: Optional[FileUploadPayload] = None
+    stream: Optional[bool] = False
 
 class ChatResponse(BaseModel):
     success: bool

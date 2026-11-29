@@ -1,4 +1,4 @@
-const { processChatRequest } = require('../lib/aiService');
+const { processChatRequest, streamChatRequest } = require('../lib/aiService');
 const { parseDocument } = require('../lib/documentParser');
 
 const corsHeaders = {
@@ -54,6 +54,35 @@ module.exports = async function handler(req, res) {
     }
 
     const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+
+    // Handle streaming response if requested
+    if (body.stream) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'Access-Control-Allow-Origin': '*'
+      });
+
+      try {
+        for await (const chunk of streamChatRequest({
+          message,
+          history,
+          customSkills,
+          deletedSkills,
+          jobDescriptionText,
+          clientIp
+        })) {
+          res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        }
+      } catch (streamErr) {
+        console.error('[api/chat_backup stream error]', streamErr);
+        res.write(`data: ${JSON.stringify({ error: 'Streaming interrupted. Please retry.' })}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      return res.end();
+    }
 
     const result = await processChatRequest({
       message,

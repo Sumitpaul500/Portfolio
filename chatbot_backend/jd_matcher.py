@@ -224,3 +224,16 @@ def format_match_report(analysis: Dict[str, Any], portfolio: Dict[str, Any] = No
     )
 
     return report
+
+if __name__ == "__main__":
+    sample_jd = (
+        "Seeking a Full Stack Engineer with experience in Python, FastAPI, React, "
+        "Docker, MongoDB, and AWS. Must understand Microservices and REST APIs."
+    )
+    print("=" * 60)
+    print("TESTING JD MATCHER WITH SAMPLE JOB DESCRIPTION:")
+    print(f"'{sample_jd}'")
+    print("=" * 60 + "\n")
+    analysis = analyze_job_description(sample_jd)
+    print(format_match_report(analysis))
+

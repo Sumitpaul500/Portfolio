@@ -6,7 +6,7 @@ const https = require('https');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 
 const { dispatchEmailNotification } = require('../lib/emailDispatch');
-const { processChatRequest } = require('../lib/aiService');
+const { processChatRequest, streamChatRequest } = require('../lib/aiService');
 const { parseDocument } = require('../lib/documentParser');
 
 const app = express();
@@ -112,18 +112,38 @@ app.post('/api/contact', async (req, res) => {
 
 // ─── AI Recruiter Chatbot & JD Analysis Handler ───────────────────────────────
 app.post('/api/chat', async (req, res) => {
+  const isStreaming = Boolean(req.body && req.body.stream);
+
   // 1. Try forwarding to Python Chatbot Server (port 5001) first
   try {
     const pythonResp = await fetch('http://localhost:5001/api/chat', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': isStreaming ? 'text/event-stream' : 'application/json'
+      },
       body: JSON.stringify(req.body || {}),
-      signal: AbortSignal.timeout(10000)
+      signal: AbortSignal.timeout(12000)
     });
-    const pythonData = await pythonResp.json();
-    return res.status(pythonResp.status).json(pythonData);
+
+    if (isStreaming && pythonResp.ok && pythonResp.headers.get('content-type')?.includes('text/event-stream')) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'Access-Control-Allow-Origin': '*'
+      });
+      for await (const chunk of pythonResp.body) {
+        res.write(chunk);
+      }
+      return res.end();
+    } else {
+      const pythonData = await pythonResp.json();
+      return res.status(pythonResp.status).json(pythonData);
+    }
   } catch (pythonErr) {
-    // If Python service is starting or offline, proceed with local handler
+    // If Python service is starting or offline, proceed with local Node handler
   }
 
   try {
@@ -160,6 +180,35 @@ app.post('/api/chat', async (req, res) => {
     }
 
     const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
+
+    // Handle streaming in local Node handler
+    if (isStreaming) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+        'Access-Control-Allow-Origin': '*'
+      });
+
+      try {
+        for await (const chunk of streamChatRequest({
+          message,
+          history,
+          customSkills,
+          deletedSkills,
+          jobDescriptionText,
+          clientIp
+        })) {
+          res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+        }
+      } catch (streamErr) {
+        console.error('[Stream Error]', streamErr);
+        res.write(`data: ${JSON.stringify({ error: 'Streaming interrupted. Please retry.' })}\n\n`);
+      }
+      res.write('data: [DONE]\n\n');
+      return res.end();
+    }
 
     const result = await processChatRequest({
       message,

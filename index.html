@@ -2637,6 +2637,23 @@
       background: rgba(255, 255, 255, 0.03);
     }
 
+    /* Streaming blinking cursor */
+    .ai-streaming-cursor {
+      display: inline-block;
+      width: 7px;
+      height: 15px;
+      background: #ff5500;
+      margin-left: 4px;
+      vertical-align: -2px;
+      border-radius: 2px;
+      box-shadow: 0 0 8px rgba(255, 85, 0, 0.7);
+      animation: ai-cursor-blink 0.8s infinite;
+    }
+    @keyframes ai-cursor-blink {
+      0%, 100% { opacity: 1; transform: scaleY(1); }
+      50% { opacity: 0; transform: scaleY(0.7); }
+    }
+
     /* Quick Question Suggestion Chips */
     .ai-quick-chips {
       display: flex;
@@ -5601,26 +5618,90 @@
         }
       }
 
-      // Send chat request to endpoints with automatic fallback
-      async function sendChatRequest(payload) {
+      // Send chat request with real-time SSE streaming and automated endpoint fallback
+      async function streamChatResponse(payload, onDelta, onAnalysis) {
         let lastError = null;
         for (const endpoint of CHATBOT_ENDPOINTS) {
           try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 40000);
+
             const res = await fetch(endpoint, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
+              headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'text/event-stream, application/json'
+              },
+              body: JSON.stringify({ ...payload, stream: true }),
+              signal: controller.signal
             });
 
-            if (res.ok) {
-              const data = await res.json();
-              return data;
-            } else if (res.status === 429) {
-              const data = await res.json();
-              throw new Error(data.error || 'Too many requests. Please wait a moment.');
-            } else {
+            clearTimeout(timeoutId);
+
+            if (!res.ok) {
+              if (res.status === 429) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.error || 'Rate limit reached. Please wait a moment.');
+              }
               const data = await res.json().catch(() => ({}));
               throw new Error(data.error || `Server returned ${res.status}`);
+            }
+
+            const contentType = res.headers.get('content-type') || '';
+
+            // 1. If Server-Sent Events (SSE) streaming
+            if (contentType.includes('text/event-stream')) {
+              const reader = res.body.getReader();
+              const decoder = new TextDecoder('utf-8');
+              let buffer = '';
+              let hasStreamed = false;
+
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split('\n');
+                buffer = lines.pop();
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (!trimmed.startsWith('data:')) continue;
+                  const dataStr = trimmed.slice(5).trim();
+                  if (dataStr === '[DONE]') break;
+                  try {
+                    const parsed = JSON.parse(dataStr);
+                    if (parsed.delta) {
+                      hasStreamed = true;
+                      onDelta(parsed.delta);
+                    }
+                    if (parsed.analysis && onAnalysis) {
+                      onAnalysis(parsed.analysis);
+                    }
+                    if (parsed.error) {
+                      throw new Error(parsed.error);
+                    }
+                  } catch (parseErr) {
+                    if (parseErr.message && !parseErr.message.includes('JSON')) {
+                      throw parseErr;
+                    }
+                  }
+                }
+              }
+
+              if (hasStreamed) {
+                return;
+              }
+            }
+
+            // 2. Fallback: If standard JSON response
+            const data = await res.json();
+            if (data && data.success && data.response) {
+              if (data.analysis && onAnalysis) onAnalysis(data.analysis);
+              onDelta(data.response);
+              return;
+            } else if (data && data.error) {
+              throw new Error(data.error);
             }
           } catch (err) {
             lastError = err;
@@ -5676,19 +5757,44 @@
           requestPayload.file = filePayload;
         }
 
+        let assistantBubble = null;
+        let accumulatedText = '';
+
         try {
-          const result = await sendChatRequest(requestPayload);
+          await streamChatResponse(
+            requestPayload,
+            (delta) => {
+              if (!assistantBubble) {
+                hideTypingIndicator();
+                const assistantMsgEl = appendMessage('assistant', '');
+                assistantBubble = assistantMsgEl.querySelector('.ai-msg-bubble');
+              }
+              accumulatedText += delta;
+              assistantBubble.innerHTML = formatMarkdown(accumulatedText) + '<span class="ai-streaming-cursor"></span>';
+              scrollChatToBottom();
+            },
+            (analysis) => {
+              // optional analysis hook
+            }
+          );
+
           hideTypingIndicator();
 
-          if (result && result.success && result.response) {
-            appendMessage('assistant', result.response);
-            conversationHistory.push({ role: 'assistant', content: result.response });
-          } else {
-            appendMessage('assistant', result.error || 'Sorry, I encountered an issue. Please try again.');
+          if (assistantBubble && accumulatedText) {
+            assistantBubble.innerHTML = formatMarkdown(accumulatedText);
+            scrollChatToBottom();
+            conversationHistory.push({ role: 'assistant', content: accumulatedText });
+          } else if (!assistantBubble) {
+            appendMessage('assistant', 'Sorry, I encountered an issue. Please try again.');
           }
         } catch (err) {
           hideTypingIndicator();
-          appendMessage('assistant', `⚠️ ${err.message || 'Unable to connect to the chatbot server. Please ensure the server is running.'}`);
+          if (assistantBubble && accumulatedText) {
+            assistantBubble.innerHTML = formatMarkdown(accumulatedText) + `\n\n*(Streaming interrupted: ${err.message || 'connection lost'})*`;
+            conversationHistory.push({ role: 'assistant', content: accumulatedText });
+          } else {
+            appendMessage('assistant', `⚠️ ${err.message || 'Unable to connect to the chatbot server. Please ensure the server is running.'}`);
+          }
         } finally {
           isWaitingForResponse = false;
         }

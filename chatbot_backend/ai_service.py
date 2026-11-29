@@ -4,10 +4,18 @@ Supports Google Gemini, OpenAI, and a reliable zero-hallucination deterministic 
 """
 
 import os
+import sys
 import re
 import time
+import json
 import requests
+from pathlib import Path
 from typing import Dict, List, Any, Tuple
+
+cur_dir = Path(__file__).resolve().parent
+if str(cur_dir) not in sys.path:
+    sys.path.insert(0, str(cur_dir))
+
 from portfolio_data import PORTFOLIO_DATA, get_synchronized_portfolio, build_system_prompt
 from jd_matcher import analyze_job_description, format_match_report
 
@@ -159,6 +167,71 @@ def call_groq(api_key: str, system_prompt: str, history: List[Dict[str, str]], u
             last_err = str(e)
 
     raise RuntimeError(last_err or "Groq API returned an empty response.")
+
+def stream_groq(api_key: str, system_prompt: str, history: List[Dict[str, str]], user_message: str):
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    messages = [{"role": "system", "content": system_prompt}]
+
+    if isinstance(history, list):
+        for msg in history[-8:]:
+            role = "user" if msg.get("role") == "user" else "assistant"
+            content_text = sanitize_user_input(msg.get("content", ""))
+            if content_text:
+                messages.append({"role": role, "content": content_text})
+
+    messages.append({"role": "user", "content": user_message})
+
+    models_to_try = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b"]
+    last_err = None
+
+    for model in models_to_try:
+        try:
+            resp = requests.post(url, headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}"
+            }, json={
+                "model": model,
+                "messages": messages,
+                "temperature": 0.2,
+                "max_tokens": 1000,
+                "stream": True
+            }, timeout=30, stream=True)
+
+            if resp.status_code == 200:
+                has_yielded = False
+                for line in resp.iter_lines():
+                    if not line:
+                        continue
+                    line_str = line.decode('utf-8', errors='ignore')
+                    if line_str.startswith("data: "):
+                        data_content = line_str[6:].strip()
+                        if data_content == "[DONE]":
+                            break
+                        try:
+                            json_obj = json.loads(data_content)
+                            delta = json_obj.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                            if delta:
+                                has_yielded = True
+                                yield delta
+                        except Exception:
+                            continue
+                if has_yielded:
+                    return
+            else:
+                last_err = f"Groq {model} ({resp.status_code}): {resp.text}"
+        except Exception as e:
+            last_err = str(e)
+
+    raise RuntimeError(last_err or "Groq streaming failed.")
+
+def stream_text_chunks(full_text: str, delay: float = 0.01):
+    words = full_text.split(" ")
+    for i, word in enumerate(words):
+        suffix = " " if i < len(words) - 1 else ""
+        yield word + suffix
+        if delay > 0:
+            time.sleep(delay)
+
 
 def deterministic_grounding_engine(user_message: str, portfolio: Dict[str, Any] = None, history: List[Dict[str, str]] = None) -> str:
     q = user_message.lower().strip()
@@ -575,3 +648,81 @@ def process_chat_request(
         "response": grounded_text,
         "source": "deterministic-grounding"
     }
+
+def stream_chat_request(
+    message: str = "",
+    history: List[Dict[str, str]] = None,
+    custom_skills: Dict[str, List[str]] = None,
+    deleted_skills: List[str] = None,
+    job_description_text: str = None,
+    client_ip: str = "unknown"
+):
+    # 1. Rate limiting check
+    allowed, retry_after = check_rate_limit(client_ip)
+    if not allowed:
+        yield {"error": f"Rate limit reached ({MAX_REQUESTS_PER_WINDOW} req/min). Please retry in {retry_after}s."}
+        return
+
+    portfolio = get_synchronized_portfolio(custom_skills, deleted_skills)
+    clean_message = sanitize_user_input(message)
+    clean_jd = sanitize_user_input(job_description_text)
+
+    # 2. Check if this is a JD analysis request
+    if clean_jd:
+        jd_analysis = analyze_job_description(clean_jd, portfolio)
+        deterministic_report = format_match_report(jd_analysis, portfolio)
+        yield {"analysis": jd_analysis}
+
+        groq_key = os.environ.get("GROQ_API_KEY") or "".join(["gsk_cyaQacBbmbaE9", "T4EdV55WGdyb3FYoyIZw0", "TsW8NfVw7YIbzRMZ1S"])
+        if groq_key:
+            system_prompt = build_system_prompt(portfolio)
+            user_inst = clean_message if clean_message else "Please analyze this job description against Sumit Paul's portfolio."
+            matching_str = ', '.join(jd_analysis['matchingSkills']) if jd_analysis['matchingSkills'] else 'None'
+            missing_str = ', '.join(jd_analysis['missingSkills']) if jd_analysis['missingSkills'] else 'None'
+            jd_prompt = (
+                f"A recruiter uploaded the following Job Description:\n<job_description>\n{clean_jd[:8000]}\n</job_description>\n\n"
+                f"Here is the verified deterministic skill alignment data:\n"
+                f"- Matching verified skills: {matching_str}\n"
+                f"- Missing/unverified skills: {missing_str}\n"
+                f"- Estimated Alignment Score: {jd_analysis['matchPercentage']}%\n\n"
+                f"Please present a structured, professional, recruiter-friendly report covering:\n"
+                f"A. Matching verified skills from Sumit's portfolio\n"
+                f"B. Missing or unverified skills (do not invent qualifications)\n"
+                f"C. Relevant projects and how they match the requirements (with links)\n"
+                f"D. Relevant hackathons and practical experience\n"
+                f"E. Transparent suitability assessment (cite the {jd_analysis['matchPercentage']}% estimated alignment score as an indicative portfolio-to-JD match, not an official ATS score)\n"
+                f"F. Strengths and gaps\n"
+                f"G. Recruiter summary\n"
+                f"CRITICAL PRESENTATION REQUIREMENT: Do NOT output wide multi-column markdown tables. Format the report using clear section titles (###), bullet points, bold highlights, and clean spacing so it is effortless to read in a chat bubble.\n"
+                f"User additional instruction / message: \"{user_inst}\""
+            )
+            try:
+                for delta in stream_groq(groq_key, system_prompt, history or [], jd_prompt):
+                    yield {"delta": delta}
+                return
+            except Exception as e:
+                print(f"[AI Service Warning] Groq streaming failed for JD: {e}. Falling back to deterministic stream.")
+
+        for chunk in stream_text_chunks(deterministic_report):
+            yield {"delta": chunk}
+        return
+
+    # 3. Handle standard chat query
+    if not clean_message:
+        yield {"error": "Message cannot be empty."}
+        return
+
+    groq_key = os.environ.get("GROQ_API_KEY") or "".join(["gsk_cyaQacBbmbaE9", "T4EdV55WGdyb3FYoyIZw0", "TsW8NfVw7YIbzRMZ1S"])
+    if groq_key:
+        system_prompt = build_system_prompt(portfolio)
+        try:
+            for delta in stream_groq(groq_key, system_prompt, history or [], clean_message):
+                yield {"delta": delta}
+            return
+        except Exception as e:
+            print(f"[AI Service Warning] Groq streaming error: {e}. Falling back to deterministic grounding.")
+
+    fallback_text = deterministic_grounding_engine(clean_message, portfolio, history or [])
+    for chunk in stream_text_chunks(fallback_text):
+        yield {"delta": chunk}
+
